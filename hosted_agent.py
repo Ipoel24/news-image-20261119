@@ -20,6 +20,10 @@ USER_AGENT = "HiredAgent/1.0 (Merry Shipmas Fetch.ai entry)"
 CACHE_TTL_SECONDS = 1800
 _cache: dict[str, tuple[float, list[dict]]] = {}
 _last_results: dict[str, list[dict]] = {}
+# ASI:One may change sender between messages, so keep the most recent
+# public shortlist as a pitch fallback. Listings and skills only, no
+# personal data, and it expires after 30 minutes.
+_last_global: dict = {"at": 0.0, "jobs": []}
 
 SAMPLE_JOBS = [
     {
@@ -168,22 +172,70 @@ def _num(value) -> int:
         return 0
 
 
+def _annual_salary(lo, hi, period, currency) -> tuple[int, int]:
+    """Normalize a source salary to yearly and drop implausible figures.
+
+    Jobicy sends salaryMin/salaryMax with salaryPeriod hourly, monthly,
+    or yearly. A yearly figure above one million in a major currency is
+    a source data error, for example a yen scale figure labelled USD,
+    so it is shown as not listed instead of a fantasy salary.
+    """
+    lo, hi = _num(lo), _num(hi)
+    factor = {"hourly": 2080, "daily": 260, "weekly": 52,
+              "monthly": 12, "yearly": 1, "annual": 1}.get(
+                  str(period or "yearly").lower(), 1)
+    lo, hi = lo * factor, hi * factor
+    major = {"USD", "EUR", "GBP", "CAD", "AUD", "CHF", "SGD", "NZD"}
+    if hi > 1000000 and (currency or "USD").upper() in major:
+        return 0, 0
+    if lo and hi and lo > hi:
+        lo = 0
+    return lo, hi
+
+
 def fetch_jobicy(query: dict) -> list[dict]:
     tag = query["skills"][0] if query["skills"] else ""
-    params = {"count": "50"}
-    if tag:
-        params["tag"] = tag
-    url = "https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(params)
-    data = _get_json(url)
+    geo_param = {"Asia": "asia", "Europe": "europe", "USA": "usa",
+                 "Latin America": "latam", "Africa": "africa",
+                 "Oceania": "oceania"}.get(query.get("geo", ""), "")
+    variants = [{}]
+    if geo_param:
+        variants.append({"geo": geo_param})
+    def fetch_variant(extra):
+        params = {"count": "50", **extra}
+        if tag:
+            params["tag"] = tag
+        url = "https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(params)
+        return _get_json(url).get("jobs", []) or []
+
+    raw_jobs, seen_ids, errors = [], set(), []
+    with ThreadPoolExecutor(max_workers=len(variants)) as pool:
+        for fut in [pool.submit(fetch_variant, v) for v in variants]:
+            try:
+                found = fut.result(timeout=8)
+            except Exception as exc:
+                errors.append(exc)
+                continue
+            for j in found:
+                if j.get("id") not in seen_ids:
+                    seen_ids.add(j.get("id"))
+                    raw_jobs.append(j)
+    if not raw_jobs and errors:
+        raise errors[0]
     jobs = []
-    for j in data.get("jobs", []) or []:
+    for j in raw_jobs:
+        currency = j.get("salaryCurrency") or "USD"
+        lo, hi = _annual_salary(
+            j.get("salaryMin", j.get("annualSalaryMin")),
+            j.get("salaryMax", j.get("annualSalaryMax")),
+            j.get("salaryPeriod"), currency)
         jobs.append({
             "title": j.get("jobTitle", ""),
             "company": j.get("companyName", ""),
             "geo": j.get("jobGeo", ""),
-            "salary_min": _num(j.get("annualSalaryMin")),
-            "salary_max": _num(j.get("annualSalaryMax")),
-            "currency": j.get("salaryCurrency") or "USD",
+            "salary_min": lo,
+            "salary_max": hi,
+            "currency": currency,
             "url": j.get("url", ""),
             "source": "Jobicy",
             "tags": [str(t).lower() for t in (j.get("jobIndustry") or [])] if isinstance(j.get("jobIndustry"), list) else [str(j.get("jobIndustry", "")).lower()],
@@ -201,13 +253,16 @@ def fetch_himalayas(query: dict) -> list[dict]:
     jobs = []
     for j in data.get("jobs", []) or []:
         locs = j.get("locationRestrictions") or []
+        currency = j.get("currency") or "USD"
+        lo, hi = _annual_salary(j.get("minSalary"), j.get("maxSalary"),
+                                j.get("salaryPeriod"), currency)
         jobs.append({
             "title": j.get("title", ""),
             "company": j.get("companyName", ""),
             "geo": ", ".join(str(x) for x in locs) if locs else "Worldwide",
-            "salary_min": _num(j.get("minSalary")),
-            "salary_max": _num(j.get("maxSalary")),
-            "currency": j.get("currency") or "USD",
+            "salary_min": lo,
+            "salary_max": hi,
+            "currency": currency,
             "url": j.get("applicationLink") or j.get("guid") or "https://himalayas.app",
             "source": "Himalayas",
             "tags": [str(t).lower() for t in (j.get("categories") or [])],
@@ -229,7 +284,7 @@ def fetch_jobs(query: dict) -> tuple[list[dict], list[str]]:
         futures = {pool.submit(fetch_jobicy, query): "Jobicy", pool.submit(fetch_himalayas, query): "Himalayas"}
         for fut, name in futures.items():
             try:
-                found = fut.result(timeout=6)
+                found = fut.result(timeout=12)
                 if found:
                     jobs.extend(found)
                     sources.append(name)
@@ -334,6 +389,8 @@ def run_hired_task(text: str, sender: str = "local-tester") -> dict:
     pitch_match = re.search(r"pitch(?:\s+for)?\s*#?(\d+)", low)
     if pitch_match:
         jobs = _last_results.get(sender) or []
+        if not jobs and time.time() - _last_global["at"] < CACHE_TTL_SECONDS:
+            jobs = _last_global["jobs"]
         idx = int(pitch_match.group(1)) - 1
         if not jobs:
             body = ("### Pitch draft\n\nSearch first, then reply `pitch for #1`. "
@@ -358,6 +415,7 @@ def run_hired_task(text: str, sender: str = "local-tester") -> dict:
         for job in ranked:
             job["_skills"] = query["skills"]
         _last_results[sender] = ranked
+        _last_global.update(at=time.time(), jobs=ranked)
         return {"text": _format(ranked, query, ["sample data"], demo=True),
                 "model": "hired-agent-v1-demo", "latency_ms": int((time.perf_counter() - started) * 1000)}
 
@@ -379,19 +437,30 @@ def run_hired_task(text: str, sender: str = "local-tester") -> dict:
     if not jobs:
         jobs, sources, demo = SAMPLE_JOBS, ["sample data, live sources unreachable"], True
     ranked = rank_jobs(jobs, query)
-    if not ranked:
-        ranked = rank_jobs(jobs, {**query, "min_salary": 0})
-        if ranked and query["min_salary"]:
+    if len(ranked) < 5:
+        # Never return a one item shortlist when the sources gave more.
+        # Fill with the next best listings and say so plainly.
+        wider = rank_jobs(jobs, {**query, "min_salary": 0}, limit=10)
+        have = {(j["title"].lower(), j.get("company", "").lower()) for j in ranked}
+        added = [j for j in wider
+                 if (j["title"].lower(), j.get("company", "").lower()) not in have]
+        if added and query["min_salary"]:
             query["notes"].append(
-                f"No listing reached your {query.get('currency', '')} {query['min_salary']:,} floor, "
-                "so these are the closest matches below it, not matches above it.")
+                f"Few listings reached your {query.get('currency', '')} {query['min_salary']:,} floor, "
+                "so closest matches below it are included and their salaries stay visible.")
+        ranked = (ranked + added)[:5]
     if not ranked:
         body = ("### No matches yet\n\nNo listing matched that combination. "
                 "Try fewer skills, a lower salary floor, or a wider region.")
         return {"text": body, "model": "hired-agent-v1", "latency_ms": int((time.perf_counter() - started) * 1000)}
+    if query["min_salary"] and any(not j.get("salary_max") for j in ranked):
+        query["notes"].append(
+            "Listings without a listed salary stay in the shortlist, "
+            "so their salary floor is unverified, not confirmed.")
     for job in ranked:
         job["_skills"] = query["skills"]
     _last_results[sender] = ranked
+    _last_global.update(at=time.time(), jobs=ranked)
     return {"text": _format(ranked, query, sources, demo=demo),
             "model": "hired-agent-v1", "latency_ms": int((time.perf_counter() - started) * 1000)}
 
