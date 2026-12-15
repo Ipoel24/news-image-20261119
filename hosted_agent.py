@@ -9,6 +9,7 @@ this code, and it stays silent when those values are absent.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -24,6 +25,63 @@ _last_results: dict[str, list[dict]] = {}
 # public shortlist as a pitch fallback. Listings and skills only, no
 # personal data, and it expires after 30 minutes.
 _last_global: dict = {"at": 0.0, "jobs": []}
+
+# Hosted Agentverse resets global variables after each invocation, so the
+# shortlist also lives in Agent Storage through ctx.storage. Only public
+# listing fields and the searched skills are stored, no personal data.
+_STORAGE_GLOBAL_KEY = "hired:last:global"
+
+
+def _storage_sender_key(sender: str) -> str:
+    digest = hashlib.sha256(str(sender).encode("utf-8")).hexdigest()[:24]
+    return f"hired:last:{digest}"
+
+
+def _public_job(job: dict) -> dict:
+    return {
+        "title": job.get("title", ""),
+        "company": job.get("company", ""),
+        "geo": job.get("geo", ""),
+        "salary_min": job.get("salary_min", 0),
+        "salary_max": job.get("salary_max", 0),
+        "currency": job.get("currency", "USD"),
+        "url": job.get("url", ""),
+        "source": job.get("source", ""),
+        "_skills": list(job.get("_skills", [])),
+    }
+
+
+def _save_shortlist(storage, sender: str, jobs: list[dict]) -> None:
+    if storage is None:
+        return
+    payload = json.dumps({"at": time.time(), "jobs": [_public_job(j) for j in jobs]})
+    for key in (_storage_sender_key(sender), _STORAGE_GLOBAL_KEY):
+        try:
+            storage.set(key, payload)
+        except Exception:
+            pass
+
+
+def _load_shortlist(storage, sender: str) -> list[dict]:
+    if storage is None:
+        return []
+    for key in (_storage_sender_key(sender), _STORAGE_GLOBAL_KEY):
+        try:
+            raw = storage.get(key)
+        except Exception:
+            continue
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            if time.time() - float(data.get("at", 0)) >= CACHE_TTL_SECONDS:
+                continue
+            jobs = [j for j in data.get("jobs", []) if isinstance(j, dict) and j.get("title")]
+        except Exception:
+            continue
+        if jobs:
+            return jobs
+    return []
 
 SAMPLE_JOBS = [
     {
@@ -383,7 +441,7 @@ def pitch_for(job: dict, skills: list[str]) -> str:
     )
 
 
-def run_hired_task(text: str, sender: str = "local-tester") -> dict:
+def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dict:
     started = time.perf_counter()
     low = (text or "").lower().strip()
     pitch_match = re.search(r"pitch(?:\s+for)?\s*#?(\d+)", low)
@@ -391,6 +449,12 @@ def run_hired_task(text: str, sender: str = "local-tester") -> dict:
         jobs = _last_results.get(sender) or []
         if not jobs and time.time() - _last_global["at"] < CACHE_TTL_SECONDS:
             jobs = _last_global["jobs"]
+        if not jobs:
+            # Fresh hosted instance, memory is empty, read Agent Storage.
+            jobs = _load_shortlist(storage, sender)
+            if jobs:
+                _last_results[sender] = jobs
+                _last_global.update(at=time.time(), jobs=jobs)
         idx = int(pitch_match.group(1)) - 1
         if not jobs:
             body = ("### Pitch draft\n\nSearch first, then reply `pitch for #1`. "
@@ -416,6 +480,7 @@ def run_hired_task(text: str, sender: str = "local-tester") -> dict:
             job["_skills"] = query["skills"]
         _last_results[sender] = ranked
         _last_global.update(at=time.time(), jobs=ranked)
+        _save_shortlist(storage, sender, ranked)
         return {"text": _format(ranked, query, ["sample data"], demo=True),
                 "model": "hired-agent-v1-demo", "latency_ms": int((time.perf_counter() - started) * 1000)}
 
@@ -461,6 +526,7 @@ def run_hired_task(text: str, sender: str = "local-tester") -> dict:
         job["_skills"] = query["skills"]
     _last_results[sender] = ranked
     _last_global.update(at=time.time(), jobs=ranked)
+    _save_shortlist(storage, sender, ranked)
     return {"text": _format(ranked, query, sources, demo=demo),
             "model": "hired-agent-v1", "latency_ms": int((time.perf_counter() - started) * 1000)}
 
@@ -584,7 +650,8 @@ async def on_chat_message(ctx: Context, sender: str, msg: ChatMessage):
     started = time.perf_counter()
     try:
         result = await asyncio.wait_for(
-            asyncio.to_thread(run_hired_task, user_text, sender), timeout=15
+            asyncio.to_thread(run_hired_task, user_text, sender, ctx.storage),
+            timeout=15,
         )
         body = str(result.get("text", "")).strip()
         latency_ms = int(result.get("latency_ms", 0))
