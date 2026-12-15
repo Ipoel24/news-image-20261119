@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiredAgent, the agent that gets YOU hired</title>
+<meta name="description" content="HiredAgent searches live remote job listings, ranks them by your skills, salary floor and region, and drafts your application pitch.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;700;800;900&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --pine:#0f3d2e;
+    --pine-deep:#0a2c21;
+    --paper:#f2f5f1;
+    --sheet:#fbfcfa;
+    --ink:#16211b;
+    --marker:#ffc531;
+    --stamp:#b23a2a;
+    --teal:#0b6e5d;
+    --line:#c7d2c9;
+    --muted:#4c5a51;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font-family:"Archivo","Helvetica Neue",Helvetica,Arial,sans-serif;
+    font-size:17px;line-height:1.5;
+  }
+  a{color:var(--teal)}
+  a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{
+    outline:3px solid var(--marker);outline-offset:2px;
+  }
+  header{
+    background:var(--pine);color:var(--paper);
+    padding:14px clamp(18px,4vw,44px);
+    display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;
+  }
+  .wordmark{font-weight:900;font-size:22px;letter-spacing:-.02em}
+  .wordmark span{color:var(--marker)}
+  header p{margin:0;font-size:15px;color:#cfe0d4}
+  main{
+    display:grid;grid-template-columns:minmax(320px,5fr) minmax(0,7fr);
+    gap:clamp(24px,4vw,56px);
+    max-width:1240px;margin:0 auto;
+    padding:clamp(26px,4vw,52px) clamp(18px,4vw,44px) 20px;
+    align-items:start;
+  }
+  h1{
+    font-size:clamp(42px,5.4vw,68px);line-height:.98;letter-spacing:-.03em;
+    font-weight:900;margin:6px 0 18px;max-width:9.5ch;
+  }
+  .lede{font-size:19px;max-width:42ch;margin:0 0 26px;color:#26332b}
+  .lede strong{font-weight:800}
+
+  /* Chat transcript, the product in miniature */
+  .transcript{
+    position:relative;background:var(--pine-deep);color:#e7f0e9;
+    border-radius:6px;padding:22px 22px 18px;margin:0 0 26px;
+    font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14.5px;line-height:1.55;
+  }
+  .transcript .who{color:#9fc3ab;font-size:13px;margin:0 0 4px}
+  .transcript .msg{margin:0 0 16px;max-width:46ch}
+  .transcript .msg.you{
+    background:var(--marker);color:var(--ink);font-weight:600;
+    display:inline-block;padding:8px 12px;border-radius:3px;margin-bottom:18px;
+  }
+  .transcript .msg:last-child{margin-bottom:2px}
+  .stamp{
+    position:absolute;right:16px;bottom:14px;transform:rotate(-7deg);
+    border:2.5px solid var(--stamp);color:#e88a7a;border-radius:3px;
+    padding:2px 10px;font-weight:600;font-size:13px;letter-spacing:.06em;
+    text-transform:uppercase;background:rgba(10,44,33,.55);
+  }
+  .prompt-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  .prompt-text{
+    font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14.5px;
+    background:var(--sheet);border:1px solid var(--line);border-radius:3px;
+    padding:10px 14px;margin:0;
+  }
+  button{
+    font:inherit;font-weight:700;cursor:pointer;border-radius:3px;
+    border:2px solid var(--pine);padding:10px 18px;
+    background:var(--pine);color:var(--paper);
+  }
+  button:hover{background:var(--pine-deep)}
+  button.secondary{background:transparent;color:var(--pine)}
+  button.secondary:hover{background:#e3ebe1}
+  button[disabled]{opacity:.55;cursor:not-allowed}
+  .copied{font-size:15px;color:var(--teal);font-weight:700;min-height:1.4em;margin:8px 0 0}
+  .handle-note{font-size:15px;color:var(--muted);max-width:44ch;margin:14px 0 0}
+
+  /* Search sheet */
+  .sheet{background:var(--sheet);border:1px solid var(--line);border-radius:6px;padding:clamp(20px,3vw,32px)}
+  .sheet h2{font-size:26px;letter-spacing:-.02em;margin:0 0 4px;font-weight:800}
+  .sheet .sub{margin:0 0 22px;color:var(--muted);max-width:52ch}
+  form{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px;align-items:end}
+  form .search-btn{grid-column:1/-1;justify-self:start}
+  label{font-weight:700;font-size:15px;display:block}
+  label span{display:block;margin-bottom:6px}
+  input,select{
+    width:100%;font:inherit;padding:10px 4px;background:transparent;color:var(--ink);
+    border:0;border-bottom:2.5px solid var(--ink);border-radius:0;
+  }
+  input:focus,select:focus{border-bottom-color:var(--teal)}
+  .search-btn{background:var(--marker);border-color:var(--marker);color:var(--ink);padding:12px 20px;white-space:nowrap}
+  .search-btn:hover{background:#f5b81d}
+  .status{margin:20px 0 0;font-size:15px;color:var(--muted);min-height:1.5em}
+  .status.error{color:var(--stamp);font-weight:700}
+  .sample-flag{
+    display:none;margin:14px 0 0;padding:10px 14px;border:1.5px dashed var(--stamp);
+    color:var(--stamp);font-weight:700;border-radius:3px;font-size:15px;
+  }
+  .sample-flag.show{display:block}
+
+  ol.results{list-style:none;margin:10px 0 0;padding:0}
+  ol.results li{
+    display:grid;grid-template-columns:52px 1fr auto;gap:6px 16px;
+    padding:18px 0;border-top:1.5px solid var(--line);align-items:start;
+  }
+  .rank{font-size:34px;font-weight:900;letter-spacing:-.03em;color:var(--pine);line-height:1}
+  .job-title{font-size:20px;font-weight:800;letter-spacing:-.01em;margin:0}
+  .job-meta{margin:3px 0 0;color:#2c3a31}
+  .job-why{margin:6px 0 0;font-size:15px;color:var(--muted)}
+  .job-why b{color:var(--ink);background:linear-gradient(transparent 58%,var(--marker) 58%);padding:0 2px;font-weight:700}
+  .score{text-align:right}
+  .score .num{font-size:22px;font-weight:900;color:var(--pine)}
+  .score .cap{display:block;font-size:13px;color:var(--muted)}
+  .bar{width:84px;height:7px;background:#dde6dc;border-radius:2px;margin:6px 0 0 auto;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--marker)}
+  .job-actions{grid-column:2;display:flex;gap:18px;align-items:center;margin-top:8px;flex-wrap:wrap}
+  .apply{font-weight:800;text-decoration:underline;text-underline-offset:3px}
+  .pitch-btn{background:none;border:0;padding:0;color:var(--teal);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+  .pitch-btn:hover{background:none;color:var(--pine)}
+  .via{font-size:14px;color:var(--muted)}
+
+  .pitch-box{display:none;margin-top:22px;background:var(--paper);border-left:5px solid var(--marker);padding:18px 20px}
+  .pitch-box.show{display:block}
+  .pitch-box h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
+  .pitch-box p{margin:0 0 14px;max-width:68ch}
+  .pitch-box .hint{font-size:15px;color:var(--muted)}
+
+  footer{
+    max-width:1240px;margin:0 auto;padding:8px clamp(18px,4vw,44px) 44px;
+    color:var(--muted);font-size:15px;
+  }
+  footer p{max-width:72ch;margin:0 0 6px}
+  .loading-dots::after{content:"";animation:dots 1.2s steps(4) infinite}
+  @keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    .loading-dots::after{animation:none}
+  }
+  @media (max-width:900px){
+    main{grid-template-columns:1fr}
+    form{grid-template-columns:1fr 1fr}
+    .search-btn{grid-column:1/-1;width:100%}
+    h1{max-width:12ch}
+  }
+  @media (max-width:520px){
+    form{grid-template-columns:1fr}
+    ol.results li{grid-template-columns:40px 1fr}
+    .score{grid-column:2;text-align:left}
+    .bar{margin-left:0}
+    .rank{font-size:27px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wordmark">Hired<span>Agent</span></div>
+  <p>Built for Merry Shipmas, Fetch.ai track. No account, no CV upload.</p>
+</header>
+
+<main>
+  <section aria-labelledby="headline">
+    <h1 id="headline">The agent that gets YOU hired.</h1>
+    <p class="lede">Tell it your skills, your salary floor and your region. It searches <strong>live remote listings</strong>, ranks the matches, and drafts the pitch for the one you pick.</p>
+
+    <div class="transcript" aria-label="Example conversation with HiredAgent on ASI:One">
+      <p class="who">you, on ASI:One</p>
+      <p class="msg you">Find remote python jobs over $80k, Asia friendly</p>
+      <p class="who">HiredAgent</p>
+      <p class="msg">Top 5 live matches for python, ranked by skill fit, salary and region, each with its apply link.</p>
+      <p class="who">you</p>
+      <p class="msg you">pitch for #1</p>
+      <p class="who">HiredAgent</p>
+      <p class="msg">Pitch draft ready. Edit the middle sentence with one concrete result of yours before sending.</p>
+      <div class="stamp">pitch ready</div>
+    </div>
+
+    <div class="prompt-row">
+      <p class="prompt-text" id="asi-prompt">Find remote python jobs over $80k, Asia friendly</p>
+      <button type="button" class="secondary" id="copy-prompt">Copy the prompt</button>
+      <button type="button" id="asi-link" disabled>Open on ASI:One</button>
+    </div>
+    <p class="copied" id="copy-feedback" role="status"></p>
+    <p class="handle-note" id="handle-note">The ASI:One handle is being verified, so the button wakes up once the agent is indexed. The live search on this page works right now.</p>
+  </section>
+
+  <section class="sheet" aria-labelledby="try-title">
+    <h2 id="try-title">Try the shortlist here</h2>
+    <p class="sub">Same ranking the agent runs in chat. Listings come live from Jobicy and Himalayas, with the source kept on every result.</p>
+
+    <form id="search-form">
+      <label><span>Your skills</span>
+        <input id="skills" type="text" value="" autocomplete="off" placeholder="design, nursing, accounting, python">
+      </label>
+      <label><span>Salary floor, thousands a year</span>
+        <input id="salary" type="number" value="" min="0" step="5" inputmode="numeric" placeholder="optional">
+      </label>
+      <label><span>Currency</span>
+        <select id="currency">
+          <option value="USD" selected>USD</option>
+          <option value="EUR">EUR</option>
+          <option value="GBP">GBP</option>
+          <option value="CAD">CAD</option>
+          <option value="AUD">AUD</option>
+          <option value="JPY">JPY</option>
+          <option value="INR">INR</option>
+          <option value="SGD">SGD</option>
+          <option value="CHF">CHF</option>
+          <option value="NZD">NZD</option>
+          <option value="ZAR">ZAR</option>
+          <option value="BRL">BRL</option>
+          <option value="MXN">MXN</option>
+        </select>
+      </label>
+      <label><span>Region</span>
+        <input id="region" type="text" value="" list="regions" autocomplete="off" placeholder="Anywhere">
+        <datalist id="regions">
+          <option value="Worldwide"></option>
+          <option value="Asia"></option>
+          <option value="Europe"></option>
+          <option value="Africa"></option>
+          <option value="Middle East"></option>
+          <option value="Latin America"></option>
+          <option value="Americas"></option>
+          <option value="Oceania"></option>
+          <option value="USA"></option>
+          <option value="Canada"></option>
+          <option value="India"></option>
+          <option value="Germany"></option>
+          <option value="United Kingdom"></option>
+        </datalist>
+      </label>
+      <button class="search-btn" type="submit" id="search-btn">Find my shortlist</button>
+    </form>
+
+    <p class="status" id="status" role="status"></p>
+    <p class="sample-flag" id="sample-flag">Sample data, clearly labelled. The live sources did not answer, so this shortlist is a demo, not real listings.</p>
+    <ol class="results" id="results"></ol>
+
+    <div class="pitch-box" id="pitch-box">
+      <h3 id="pitch-title">Pitch draft</h3>
+      <p id="pitch-text"></p>
+      <p class="hint">In chat this is one reply: pitch for #1. Edit the middle sentence with one concrete result of yours before sending.</p>
+      <button type="button" class="secondary" id="copy-pitch">Copy the pitch</button>
+      <p class="copied" id="pitch-feedback" role="status"></p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Listings from <a href="https://jobicy.com">Jobicy</a> and <a href="https://himalayas.app">Himalayas</a>. HiredAgent ranks them, it does not invent them, and every result keeps its apply link and source.</p>
+  <p>Type skills, not your life story. Nothing you type here is stored or sent anywhere except the two job boards being searched.</p>
+</footer>
+
+<script>
+"use strict";
+/* ASI:One handle goes here once verified, one place to change.
+   Example: const ASI_HANDLE_URL = "https://asi1.ai/ai/hiredagent"; */
+const ASI_HANDLE_URL = "";
+
+const SAMPLE_JOBS = [
+  {title:"Remote Operations Manager",company:"DemoCo",geo:"Worldwide",salaryMin:70000,salaryMax:100000,currency:"USD",url:"https://jobicy.com",source:"Jobicy (sample)",tags:["operations","product","support"],excerpt:""},
+  {title:"Brand Designer",company:"Sample Studio",geo:"Europe",salaryMin:55000,salaryMax:80000,currency:"EUR",url:"https://himalayas.app",source:"Himalayas (sample)",tags:["design","figma","marketing"],excerpt:""}
+];
+const GEO_ALIASES = {
+  asia:["asia","india","singapore","indonesia","philippines","vietnam","thailand","malaysia","japan","apac","worldwide","anywhere"],
+  europe:["europe","emea","united kingdom","germany","france","netherlands","spain","portugal","poland","worldwide","anywhere"],
+  americas:["americas","united states","canada","latin","mexico","brazil","worldwide","anywhere"],
+  "latin america":["latin","mexico","brazil","argentina","colombia","chile","peru","worldwide","anywhere"],
+  africa:["africa","nigeria","kenya","south africa","egypt","morocco","ghana","worldwide","anywhere"],
+  "middle east":["middle east","uae","united arab emirates","saudi","qatar","israel","turkey","worldwide","anywhere"],
+  oceania:["oceania","australia","new zealand","worldwide","anywhere"],
+  usa:["united states","usa","worldwide","anywhere"],
+  canada:["canada","worldwide","anywhere"],
+  india:["india","worldwide","anywhere"],
+  germany:["germany","europe","emea","worldwide","anywhere"],
+  "united kingdom":["united kingdom","uk","europe","emea","worldwide","anywhere"],
+  worldwide:["worldwide","anywhere"]
+};
+const SKILL_SYNONYMS = {js:"javascript",ts:"typescript",go:"golang",k8s:"kubernetes",postgres:"postgresql",ux:"design",ui:"design",hr:"recruiting",nurse:"nursing",accountant:"accounting",teacher:"teaching",writer:"writing",copywriter:"copywriting"};
+let lastRanked = [];
+let lastSkills = [];
+
+function num(v){ const n = parseInt(String(v == null ? "" : v).replace(/[^0-9]/g,""),10); return isNaN(n) ? 0 : n; }
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function geoText(geo){
+  const parts = String(geo || "Remote").split(",").map(s => s.trim()).filter(Boolean);
+  return parts.length > 3 ? parts[0] + ", " + parts[1] + " +" + (parts.length - 2) + " more regions" : (geo || "Remote");
+}
+function salaryText(job){
+  if(job.salaryMin && job.salaryMax) return job.currency + " " + job.salaryMin.toLocaleString("en-US") + " to " + job.salaryMax.toLocaleString("en-US") + " a year";
+  if(job.salaryMax) return "up to " + job.currency + " " + job.salaryMax.toLocaleString("en-US") + " a year";
+  return "salary not listed";
+}
+async function fetchJson(url, ms){
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try{
+    const res = await fetch(url, {signal:ctrl.signal, headers:{"Accept":"application/json"}});
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  } finally { clearTimeout(timer); }
+}
+async function fetchJobicy(skills){
+  const params = new URLSearchParams({count:"50"});
+  if(skills.length) params.set("tag", skills[0]);
+  const data = await fetchJson("https://jobicy.com/api/v2/remote-jobs?" + params, 6000);
+  return (data.jobs || []).map(j => ({
+    title:j.jobTitle || "", company:j.companyName || "", geo:j.jobGeo || "",
+    salaryMin:num(j.annualSalaryMin), salaryMax:num(j.annualSalaryMax),
+    currency:j.salaryCurrency || "USD", url:j.url || "", source:"Jobicy",
+    tags:(Array.isArray(j.jobIndustry) ? j.jobIndustry : [j.jobIndustry || ""]).map(t => String(t).toLowerCase()),
+    excerpt:String(j.jobExcerpt || "").replace(/<[^>]+>/g," ").slice(0,300)
+  }));
+}
+async function fetchHimalayas(skills){
+  const params = new URLSearchParams({q:skills.slice(0,2).join(" ") || "remote", limit:"20"});
+  const data = await fetchJson("https://himalayas.app/jobs/api/search?" + params, 6000);
+  return (data.jobs || []).map(j => ({
+    title:j.title || "", company:j.companyName || "",
+    geo:(j.locationRestrictions && j.locationRestrictions.length) ? j.locationRestrictions.join(", ") : "Worldwide",
+    salaryMin:num(j.minSalary), salaryMax:num(j.maxSalary),
+    currency:j.currency || "USD", url:j.applicationLink || j.guid || "https://himalayas.app",
+    source:"Himalayas",
+    tags:(j.categories || []).map(t => String(t).toLowerCase()),
+    excerpt:String(j.excerpt || "").replace(/<[^>]+>/g," ").slice(0,300)
+  }));
+}
+function scoreJob(job, skills, floor, region, currency){
+  let score = 0; const why = [];
+  const hay = (job.title + " " + job.tags.join(" ") + " " + job.excerpt).toLowerCase();
+  skills.forEach(s => { if(hay.includes(s)){ score += 30; why.push(s); } });
+  const sameCurrency = !currency || String(job.currency || "USD").toUpperCase() === currency;
+  if(floor && !sameCurrency){ why.push("salary in " + job.currency + ", not compared"); }
+  else if(floor && job.salaryMax >= floor){ score += 20; why.push("salary fits"); }
+  else if(job.salaryMax){ score += 8; }
+  else if(floor){ score -= 5; why.push("salary not listed"); }
+  if(region){
+    const aliases = GEO_ALIASES[region.toLowerCase()] || [region.toLowerCase()];
+    if(aliases.some(a => job.geo.toLowerCase().includes(a))){ score += 15; why.push(geoText(job.geo)); }
+    else score -= 10;
+  }
+  if(job.url) score += 5;
+  return {score, why};
+}
+function rankJobs(jobs, skills, floor, region, currency){
+  const seen = new Set(); const ranked = [];
+  jobs.forEach(job => {
+    if(!job.title || !job.url) return;
+    const key = job.title.toLowerCase() + "|" + job.company.toLowerCase();
+    if(seen.has(key)) return;
+    seen.add(key);
+    const sameCurrency = !currency || String(job.currency || "USD").toUpperCase() === currency;
+    if(sameCurrency && floor && job.salaryMax && job.salaryMax < floor) return;
+    const r = scoreJob(job, skills, floor, region, currency);
+    ranked.push(Object.assign({}, job, r));
+  });
+  ranked.sort((a,b) => (b.score - a.score) || (b.salaryMax - a.salaryMax));
+  return ranked.slice(0,5);
+}
+function pitchFor(job, skills){
+  const skillText = skills.length ? skills.join(", ") : "the skills this role asks for";
+  return "Hi " + (job.company || "team") + ", I am applying for the " + job.title + " role. " +
+    "My strongest match is " + skillText + ", and I ship production work end to end: scoping, building, testing, and iterating from user feedback. " +
+    "For this role I would start by mapping your current workflow in week one, then deliver one visible win before expanding scope. " +
+    "Happy to share work samples and references on request. Apply link I used: " + job.url + " (via " + job.source + ").";
+}
+function render(ranked){
+  const list = document.getElementById("results");
+  const max = Math.max.apply(null, ranked.map(j => j.score).concat([1]));
+  list.innerHTML = ranked.map((job,i) =>
+    '<li>' +
+      '<div class="rank">#' + (i+1) + '</div>' +
+      '<div><p class="job-title">' + esc(job.title) + '</p>' +
+      '<p class="job-meta">' + esc(job.company) + ', ' + esc(geoText(job.geo)) + ', ' + esc(salaryText(job)) + ', via ' + esc(job.source) + '</p>' +
+      '<p class="job-why">Why this rank: ' + (job.why.length ? job.why.map(w => "<b>" + esc(w) + "</b>").join(", ") : "remote role") + '</p></div>' +
+      '<div class="score"><span class="num">' + job.score + '</span><span class="cap">match score</span>' +
+      '<div class="bar" aria-hidden="true"><i style="width:' + Math.max(6, Math.round(job.score / max * 100)) + '%"></i></div></div>' +
+      '<div class="job-actions"><a class="apply" href="' + esc(job.url) + '" target="_blank" rel="noopener">Apply at ' + esc(job.company || "the source") + '</a>' +
+      '<button type="button" class="pitch-btn" data-pitch="' + i + '">Draft my pitch for #' + (i+1) + '</button></div>' +
+    '</li>'
+  ).join("");
+  list.querySelectorAll("[data-pitch]").forEach(btn => {
+    btn.addEventListener("click", () => showPitch(parseInt(btn.dataset.pitch,10)));
+  });
+}
+function showPitch(i){
+  const job = lastRanked[i];
+  if(!job) return;
+  document.getElementById("pitch-title").textContent = "Pitch draft for #" + (i+1) + ": " + job.title + " at " + job.company;
+  document.getElementById("pitch-text").textContent = pitchFor(job, lastSkills);
+  document.getElementById("pitch-feedback").textContent = "";
+  const box = document.getElementById("pitch-box");
+  box.classList.add("show");
+  box.scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+async function search(){
+  const skills = document.getElementById("skills").value.toLowerCase().split(/[\s,]+/).filter(Boolean)
+    .map(s => SKILL_SYNONYMS[s] || s);
+  const salaryRaw = parseFloat(document.getElementById("salary").value);
+  const floor = (isNaN(salaryRaw) || salaryRaw < 0) ? 0 : Math.round(salaryRaw * 1000);
+  const currency = document.getElementById("currency").value;
+  const region = document.getElementById("region").value.trim();
+  const status = document.getElementById("status");
+  const flag = document.getElementById("sample-flag");
+  const btn = document.getElementById("search-btn");
+  lastSkills = skills;
+  btn.disabled = true;
+  status.className = "status";
+  status.innerHTML = '<span class="loading-dots">Searching live listings</span>';
+  flag.classList.remove("show");
+  document.getElementById("pitch-box").classList.remove("show");
+  const settled = await Promise.allSettled([fetchJobicy(skills), fetchHimalayas(skills)]);
+  const names = ["Jobicy","Himalayas"];
+  let jobs = []; const answered = [];
+  settled.forEach((r,i) => { if(r.status === "fulfilled" && r.value.length){ jobs = jobs.concat(r.value); answered.push(names[i]); } });
+  let demo = false;
+  if(!jobs.length){ jobs = SAMPLE_JOBS; demo = true; }
+  let ranked = rankJobs(jobs, skills, floor, region, currency);
+  let belowFloor = false;
+  if(!ranked.length && floor){ ranked = rankJobs(jobs, skills, 0, region, currency); belowFloor = ranked.length > 0; }
+  lastRanked = ranked;
+  render(ranked);
+  if(demo){
+    flag.classList.add("show");
+    status.textContent = "Sample shortlist only, it may not match your skills. Try the search again in a moment for live listings.";
+  } else if(ranked.length){
+    status.textContent = (belowFloor
+      ? "No listing reached your " + currency + " " + floor.toLocaleString("en-US") + " floor. These are the closest matches below it, from "
+      : "Top " + ranked.length + " live matches from ")
+      + answered.join(" and ") + ", ranked for " + (skills.join(", ") || "remote roles") + ".";
+  } else {
+    status.className = "status error";
+    status.textContent = "No listings matched that combination. Lower the salary floor or widen the region and search again.";
+  }
+  btn.disabled = false;
+}
+async function copyText(text, feedbackEl){
+  try{
+    await navigator.clipboard.writeText(text);
+    feedbackEl.textContent = "Copied. Paste it into ASI:One.";
+  }catch(e){
+    feedbackEl.textContent = "Copy did not work in this browser. Select the text and copy it by hand.";
+  }
+}
+document.getElementById("search-form").addEventListener("submit", e => { e.preventDefault(); search(); });
+document.getElementById("copy-prompt").addEventListener("click", () =>
+  copyText(document.getElementById("asi-prompt").textContent.trim(), document.getElementById("copy-feedback")));
+document.getElementById("copy-pitch").addEventListener("click", () =>
+  copyText(document.getElementById("pitch-text").textContent.trim(), document.getElementById("pitch-feedback")));
+if(ASI_HANDLE_URL){
+  const linkBtn = document.getElementById("asi-link");
+  linkBtn.disabled = false;
+  linkBtn.addEventListener("click", () => window.open(ASI_HANDLE_URL, "_blank", "noopener"));
+  document.getElementById("handle-note").textContent = "Paste the prompt into the agent on ASI:One, then reply pitch for #1.";
+}
+search();
+</script>
+</body>
+</html>
