@@ -134,6 +134,18 @@
   .pitch-btn:hover{background:none;color:var(--pine)}
   .via{font-size:14px;color:var(--muted)}
 
+  .example{margin-top:26px;border-top:2.5px solid var(--pine);padding-top:16px;max-width:52ch}
+  .example h2{font-size:20px;letter-spacing:-.01em;margin:0 0 4px;font-weight:800}
+  .example .ex-note{margin:0 0 12px;color:var(--muted);font-size:15px}
+  .example .ex-card{background:var(--sheet);border:1px solid var(--line);border-radius:6px;padding:16px 18px}
+  .example .ex-rank{font-weight:900;color:var(--pine);font-size:15px}
+  .example .ex-title{font-size:19px;font-weight:800;margin:2px 0 0}
+  .example .ex-meta{margin:3px 0 0;color:#2c3a31}
+  .example .ex-why{margin:6px 0 0;font-size:15px;color:var(--muted)}
+  .example .ex-why b{color:var(--ink);background:linear-gradient(transparent 58%,var(--marker) 58%);padding:0 2px;font-weight:700}
+  .shortlist-actions{display:none;gap:10px;flex-wrap:wrap;margin-top:18px}
+  .shortlist-actions.show{display:flex}
+  .shortlist-actions button{padding:9px 14px;font-size:15px}
   .pitch-box{display:none;margin-top:22px;background:var(--paper);border-left:5px solid var(--marker);padding:18px 20px}
   .pitch-box.show{display:block}
   .pitch-box h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
@@ -196,6 +208,17 @@
     </div>
     <p class="copied" id="copy-feedback" role="status"></p>
     <p class="handle-note" id="handle-note">The ASI:One handle is being verified, so the button wakes up once the agent is indexed. The live search on this page works right now.</p>
+
+    <div class="example">
+      <h2>What a result looks like</h2>
+      <p class="ex-note">One card from a shortlist, with the reason it ranked there. This card is an example, your search on this page returns live listings.</p>
+      <div class="ex-card">
+        <p class="ex-rank">#1, match score 90</p>
+        <p class="ex-title">Senior Python Engineer</p>
+        <p class="ex-meta">Example Co, Worldwide, USD 90,000 to 130,000 a year, via Jobicy</p>
+        <p class="ex-why">Why this rank: <b>python</b>, <b>salary fits</b>, <b>Worldwide</b></p>
+      </div>
+    </div>
   </section>
 
   <section class="sheet" aria-labelledby="try-title">
@@ -251,6 +274,15 @@
     <p class="sample-flag" id="sample-flag">Sample data, clearly labelled. The live sources did not answer, so this shortlist is a demo, not real listings.</p>
     <ol class="results" id="results"></ol>
 
+    <div class="shortlist-actions" id="shortlist-actions">
+      <button type="button" id="save-shortlist">Save this shortlist</button>
+      <button type="button" class="secondary" id="copy-shortlist">Copy shortlist</button>
+      <button type="button" class="secondary" id="download-shortlist">Download shortlist</button>
+      <button type="button" class="secondary" id="share-shortlist">Share shortlist</button>
+      <button type="button" class="secondary" id="restore-shortlist" hidden>Restore saved shortlist</button>
+    </div>
+    <p class="copied" id="shortlist-feedback" role="status"></p>
+
     <div class="pitch-box" id="pitch-box">
       <h3 id="pitch-title">Pitch draft</h3>
       <p id="pitch-text"></p>
@@ -263,7 +295,7 @@
 
 <footer>
   <p>Listings from <a href="https://jobicy.com">Jobicy</a> and <a href="https://himalayas.app">Himalayas</a>. HiredAgent ranks them, it does not invent them, and every result keeps its apply link and source.</p>
-  <p>Type skills, not your life story. Nothing you type here is stored or sent anywhere except the two job boards being searched.</p>
+  <p>Type skills, not your life story. Nothing you type here is sent anywhere except the two job boards being searched, and a shortlist is stored only in this browser when you tap Save.</p>
 </footer>
 
 <script>
@@ -448,11 +480,35 @@ async function search(){
     status.textContent = "No listings matched that combination. Lower the salary floor or widen the region and search again.";
   }
   btn.disabled = false;
+  document.getElementById("shortlist-actions").classList.toggle("show", ranked.length > 0);
+  document.getElementById("shortlist-feedback").textContent = "";
 }
-async function copyText(text, feedbackEl){
+const SHORTLIST_KEY = "hiredagent-shortlist-v1";
+function shortlistText(){
+  const lines = ["HiredAgent shortlist, " + new Date().toLocaleDateString("en-GB")];
+  if(lastSkills.length) lines.push("Skills: " + lastSkills.join(", "));
+  lastRanked.forEach((job,i) => {
+    lines.push("");
+    lines.push("#" + (i+1) + " " + job.title + " at " + job.company + ", match score " + job.score);
+    lines.push(geoText(job.geo) + ", " + salaryText(job) + ", via " + job.source);
+    if(job.why.length) lines.push("Why this rank: " + job.why.join(", "));
+    lines.push("Apply: " + job.url);
+  });
+  return lines.join("\n");
+}
+function savedShortlist(){
+  try{ return JSON.parse(localStorage.getItem(SHORTLIST_KEY) || "null"); }catch(e){ return null; }
+}
+function refreshRestore(){
+  const saved = savedShortlist();
+  const btn = document.getElementById("restore-shortlist");
+  btn.hidden = !(saved && saved.ranked && saved.ranked.length);
+  if(!btn.hidden) btn.textContent = "Restore saved shortlist from " + saved.date;
+}
+async function copyText(text, feedbackEl, doneMsg){
   try{
     await navigator.clipboard.writeText(text);
-    feedbackEl.textContent = "Copied. Paste it into ASI:One.";
+    feedbackEl.textContent = doneMsg || "Copied. Paste it into ASI:One.";
   }catch(e){
     feedbackEl.textContent = "Copy did not work in this browser. Select the text and copy it by hand.";
   }
@@ -462,6 +518,49 @@ document.getElementById("copy-prompt").addEventListener("click", () =>
   copyText(document.getElementById("asi-prompt").textContent.trim(), document.getElementById("copy-feedback")));
 document.getElementById("copy-pitch").addEventListener("click", () =>
   copyText(document.getElementById("pitch-text").textContent.trim(), document.getElementById("pitch-feedback")));
+document.getElementById("save-shortlist").addEventListener("click", () => {
+  const feedback = document.getElementById("shortlist-feedback");
+  try{
+    localStorage.setItem(SHORTLIST_KEY, JSON.stringify({
+      date:new Date().toLocaleDateString("en-GB"), skills:lastSkills, ranked:lastRanked
+    }));
+    feedback.textContent = "Saved in this browser. Restore brings it back on this device.";
+    refreshRestore();
+  }catch(e){
+    feedback.textContent = "Save did not work in this browser. Copy or download the shortlist instead.";
+  }
+});
+document.getElementById("copy-shortlist").addEventListener("click", () =>
+  copyText(shortlistText(), document.getElementById("shortlist-feedback"), "Shortlist copied. Paste it anywhere."));
+document.getElementById("download-shortlist").addEventListener("click", () => {
+  const blob = new Blob([shortlistText()], {type:"text/plain"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "hiredagent-shortlist.txt";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  document.getElementById("shortlist-feedback").textContent = "Shortlist downloaded as a text file.";
+});
+document.getElementById("share-shortlist").addEventListener("click", async () => {
+  const feedback = document.getElementById("shortlist-feedback");
+  if(navigator.share){
+    try{ await navigator.share({title:"HiredAgent shortlist", text:shortlistText()}); }
+    catch(e){ if(e && e.name !== "AbortError") feedback.textContent = "Share did not work here. Copy the shortlist instead."; }
+  } else {
+    copyText(shortlistText(), feedback, "No share sheet in this browser, so the shortlist was copied instead.");
+  }
+});
+document.getElementById("restore-shortlist").addEventListener("click", () => {
+  const saved = savedShortlist();
+  if(!saved || !saved.ranked || !saved.ranked.length) return;
+  lastRanked = saved.ranked;
+  lastSkills = saved.skills || [];
+  render(lastRanked);
+  document.getElementById("sample-flag").classList.remove("show");
+  document.getElementById("status").textContent = "Saved shortlist from " + saved.date + ". Listings may have closed since, apply links kept as saved.";
+  document.getElementById("shortlist-feedback").textContent = "";
+});
+refreshRestore();
 if(ASI_HANDLE_URL){
   const linkBtn = document.getElementById("asi-link");
   linkBtn.disabled = false;
