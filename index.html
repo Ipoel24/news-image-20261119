@@ -270,7 +270,7 @@
 "use strict";
 /* ASI:One handle goes here once verified, one place to change.
    Example: const ASI_HANDLE_URL = "https://asi1.ai/ai/hiredagent"; */
-const ASI_HANDLE_URL = "";
+const ASI_HANDLE_URL = "https://asi1.ai/ai/agent1qg5m4ujzpu3cvp7v7fkkh098tw35w56hmkp8qzclxcaqt7pwyhy37zlwe7u";
 
 const SAMPLE_JOBS = [
   {title:"Remote Operations Manager",company:"DemoCo",geo:"Worldwide",salaryMin:70000,salaryMax:100000,currency:"USD",url:"https://jobicy.com",source:"Jobicy (sample)",tags:["operations","product","support"],excerpt:""},
@@ -348,7 +348,7 @@ function scoreJob(job, skills, floor, region, currency){
   if(floor && !sameCurrency){ why.push("salary in " + job.currency + ", not compared"); }
   else if(floor && job.salaryMax >= floor){ score += 20; why.push("salary fits"); }
   else if(job.salaryMax){ score += 8; }
-  else if(floor){ score -= 5; why.push("salary not listed"); }
+  else if(floor){ score -= 5; why.push("salary not listed, floor unverified"); }
   if(region){
     const aliases = GEO_ALIASES[region.toLowerCase()] || [region.toLowerCase()];
     if(aliases.some(a => job.geo.toLowerCase().includes(a))){ score += 15; why.push(geoText(job.geo)); }
