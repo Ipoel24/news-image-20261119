@@ -271,7 +271,7 @@
     </form>
 
     <p class="status" id="status" role="status"></p>
-    <p class="sample-flag" id="sample-flag">Sample data, clearly labelled. The live sources did not answer, so this shortlist is a demo, not real listings.</p>
+    <p class="sample-flag" id="sample-flag">Sample data, clearly labelled. No live listings matched that search, so this shortlist is a demo, not real listings.</p>
     <ol class="results" id="results"></ol>
 
     <div class="shortlist-actions" id="shortlist-actions">
@@ -399,6 +399,7 @@ function rankJobs(jobs, skills, floor, region, currency){
     const sameCurrency = !currency || String(job.currency || "USD").toUpperCase() === currency;
     if(sameCurrency && floor && job.salaryMax && job.salaryMax < floor) return;
     const r = scoreJob(job, skills, floor, region, currency);
+    r.score = Math.max(0, r.score);
     ranked.push(Object.assign({}, job, r));
   });
   ranked.sort((a,b) => (b.score - a.score) || (b.salaryMax - a.salaryMax));
