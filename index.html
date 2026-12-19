@@ -187,11 +187,11 @@
 <main>
   <section aria-labelledby="headline">
     <h1 id="headline">The agent that gets YOU hired.</h1>
-    <p class="lede">Tell it your skills, your salary floor and your region. It searches <strong>live remote listings</strong>, ranks the matches, and drafts the pitch for the one you pick.</p>
+    <p class="lede">Tell it your skills. Add a salary floor and a region only if you want tighter matches, both are optional. It searches <strong>live remote listings</strong>, ranks the matches, and drafts the pitch for the one you pick.</p>
 
     <div class="transcript" aria-label="Example conversation with HiredAgent on ASI:One">
       <p class="who">you, on ASI:One</p>
-      <p class="msg you">Find remote python jobs over $80k, Asia friendly</p>
+      <p class="msg you">Find remote python jobs over $80k</p>
       <p class="who">HiredAgent</p>
       <p class="msg">Top 5 live matches for python, ranked by skill fit, salary and region, each with its apply link.</p>
       <p class="who">you</p>
@@ -202,7 +202,7 @@
     </div>
 
     <div class="prompt-row">
-      <p class="prompt-text" id="asi-prompt">Find remote python jobs over $80k, Asia friendly</p>
+      <p class="prompt-text" id="asi-prompt">Find remote python jobs over $80k</p>
       <button type="button" class="secondary" id="copy-prompt">Copy the prompt</button>
       <button type="button" id="asi-link" disabled>Open on ASI:One</button>
     </div>
@@ -223,14 +223,14 @@
 
   <section class="sheet" aria-labelledby="try-title">
     <h2 id="try-title">Try the shortlist here</h2>
-    <p class="sub">Same ranking the agent runs in chat. Listings come live from Jobicy and Himalayas, with the source kept on every result.</p>
+    <p class="sub">Same ranking the agent runs in chat. Skills are the only required field. Salary floor and region are optional filters, leave them blank for anywhere at any salary. Listings come live from Jobicy and Himalayas, with the source kept on every result.</p>
 
     <form id="search-form">
       <label><span>Your skills</span>
         <input id="skills" type="text" value="" autocomplete="off" placeholder="design, nursing, accounting, python">
       </label>
-      <label><span>Salary floor, thousands a year</span>
-        <input id="salary" type="number" value="" min="0" step="5" inputmode="numeric" placeholder="optional">
+      <label><span>Salary floor, thousands a year (optional)</span>
+        <input id="salary" type="number" value="" min="0" step="5" inputmode="numeric" placeholder="optional, for example 80">
       </label>
       <label><span>Currency</span>
         <select id="currency">
@@ -249,8 +249,8 @@
           <option value="MXN">MXN</option>
         </select>
       </label>
-      <label><span>Region</span>
-        <input id="region" type="text" value="" list="regions" autocomplete="off" placeholder="Anywhere">
+      <label><span>Region (optional)</span>
+        <input id="region" type="text" value="" list="regions" autocomplete="off" placeholder="Anywhere, leave blank for worldwide">
         <datalist id="regions">
           <option value="Worldwide"></option>
           <option value="Asia"></option>
