@@ -47,6 +47,9 @@ def _public_job(job: dict) -> dict:
         "currency": job.get("currency", "USD"),
         "url": job.get("url", ""),
         "source": job.get("source", ""),
+        "tags": list(job.get("tags", [])),
+        "score": job.get("score", 0),
+        "why": list(job.get("why", [])),
         "_skills": list(job.get("_skills", [])),
     }
 
@@ -74,7 +77,8 @@ def _load_shortlist(storage, sender: str) -> list[dict]:
             continue
         try:
             data = json.loads(raw) if isinstance(raw, str) else raw
-            if time.time() - float(data.get("at", 0)) >= CACHE_TTL_SECONDS:
+            limit = 600 if key == _STORAGE_GLOBAL_KEY else CACHE_TTL_SECONDS
+            if time.time() - float(data.get("at", 0)) >= limit:
                 continue
             jobs = [j for j in data.get("jobs", []) if isinstance(j, dict) and j.get("title")]
         except Exception:
@@ -84,6 +88,19 @@ def _load_shortlist(storage, sender: str) -> list[dict]:
     return []
 
 SAMPLE_JOBS = [
+    {
+        "title": "Sample Backend Engineer (Python)",
+        "company": "SampleCo (sample)",
+        "geo": "Worldwide",
+        "salary_min": 90000,
+        "salary_max": 130000,
+        "currency": "USD",
+        "url": "https://jobicy.com",
+        "source": "Sample data only",
+        "tags": ["python", "backend"],
+        "level": "Senior",
+        "published": "",
+    },
     {
         "title": "Remote Operations Manager",
         "company": "DemoCo",
@@ -227,10 +244,20 @@ def parse_query(text: str) -> dict:
             "geo": geo, "raw": raw, "notes": notes}
 
 
-def _get_json(url: str, timeout: float = 4.0) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
+def _get_json(url: str, timeout: float = 7.0) -> dict:
+    headers_list = [
+        {"User-Agent": USER_AGENT, "Accept": "application/json", "Accept-Language": "en-US,en;q=0.9"},
+        {"User-Agent": "Mozilla/5.0 (compatible; HiredAgent/1.0)", "Accept": "application/json,text/plain,*/*", "Accept-Language": "en-US,en;q=0.9"},
+    ]
+    last_error = None
+    for headers in headers_list:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except Exception as exc:
+            last_error = exc
+    raise last_error
 
 
 def _num(value) -> int:
@@ -358,6 +385,22 @@ def fetch_jobs(query: dict) -> tuple[list[dict], list[str]]:
                     sources.append(name)
             except Exception:
                 continue
+    if not jobs and (query.get("skills") or query.get("geo")):
+        # A tagged or geo filtered request can fail or return empty on
+        # hosted egress while the plain public feed still works. Retry
+        # broad, then ranking still scores the requested skills.
+        broad = {**query, "skills": [], "geo": ""}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {pool.submit(fetch_jobicy, broad): "Jobicy", pool.submit(fetch_himalayas, broad): "Himalayas"}
+            for fut, name in futures.items():
+                try:
+                    found = fut.result(timeout=12)
+                    if found:
+                        jobs.extend(found)
+                        if name not in sources:
+                            sources.append(name)
+                except Exception:
+                    continue
     if jobs:
         _cache[key] = (time.time(), jobs)
     return jobs, sources
@@ -452,6 +495,7 @@ def pitch_for(job: dict, skills: list[str]) -> str:
 
 
 _conversations: dict[str, dict] = {}
+_conversation_global: dict = {}
 _CONVERSATION_GLOBAL_KEY = "hired:conversation:global"
 
 
@@ -463,6 +507,8 @@ def _conversation_key(sender: str) -> str:
 def _save_conversation(storage, sender: str, state: dict) -> None:
     state = {**state, "at": time.time()}
     _conversations[sender] = state
+    _conversation_global.clear()
+    _conversation_global.update(state)
     if storage is None:
         return
     payload = json.dumps(state)
@@ -477,6 +523,11 @@ def _load_conversation(storage, sender: str) -> dict:
     state = _conversations.get(sender) or {}
     if state and time.time() - float(state.get("at", 0)) < CACHE_TTL_SECONDS:
         return dict(state)
+    # ASI:One can present a different sender on the next turn. A very
+    # recent global step is the least bad bridge, capped at 10 minutes
+    # so another user is not held in an old flow.
+    if _conversation_global.get("step") and time.time() - float(_conversation_global.get("at", 0)) < 600:
+        return dict(_conversation_global)
     if storage is not None:
         for key in (_conversation_key(sender), _CONVERSATION_GLOBAL_KEY):
             try:
@@ -484,14 +535,18 @@ def _load_conversation(storage, sender: str) -> dict:
                 data = json.loads(raw) if isinstance(raw, str) else raw
             except Exception:
                 continue
-            if isinstance(data, dict) and data.get("step") and time.time() - float(data.get("at", 0)) < CACHE_TTL_SECONDS:
+            limit = 600 if key == _CONVERSATION_GLOBAL_KEY else CACHE_TTL_SECONDS
+            if isinstance(data, dict) and data.get("step") and time.time() - float(data.get("at", 0)) < limit:
                 _conversations[sender] = data
+                _conversation_global.clear()
+                _conversation_global.update(data)
                 return dict(data)
     return {}
 
 
 def _clear_conversation(storage, sender: str) -> None:
     _conversations.pop(sender, None)
+    _conversation_global.clear()
     if storage is None:
         return
     for key in (_conversation_key(sender), _CONVERSATION_GLOBAL_KEY):
@@ -584,7 +639,7 @@ def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dic
     pitch_match = re.search(r"pitch(?:\s+for)?\s*#?(\d+)", low)
     if pitch_match:
         jobs = _last_results.get(sender) or []
-        if not jobs and time.time() - _last_global["at"] < CACHE_TTL_SECONDS:
+        if not jobs and time.time() - _last_global["at"] < 600:
             jobs = _last_global["jobs"]
         if not jobs:
             # Fresh hosted instance, memory is empty, read Agent Storage.
@@ -629,9 +684,15 @@ def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dic
         re.fullmatch(r"(hello|hi|hey)( there)?[.! ]*", low))
     recommend = bool(re.search(
         r"\b(recommend|recommendation|suggest|unsure|not sure|help me choose|i do not know|i don't know|dont know|don't know)\b", low))
-    direct = bool(direct_query["skills"] and (
-        re.search(r"\b(find|search|remote|jobs?|roles?|work|hiring)\b", low)
+    explicit_direct = bool(re.search(r"\b(find|search|show|look for|get me)\b", low))
+    short_skill_answer = bool(direct_query["skills"] and not explicit_direct and len(low.split()) <= 4
+                              and not direct_query["min_salary"] and not direct_query["geo"])
+    direct = bool(direct_query["skills"] and not short_skill_answer and (
+        explicit_direct
+        or re.search(r"\b(remote|jobs?|roles?|hiring)\b", low)
         or (direct_query["min_salary"] and direct_query["geo"])))
+    if state.get("step") in {"skill", "salary", "region"} and not explicit_direct:
+        direct = False
     if low in {"cancel", "restart", "start over", "reset"}:
         _clear_conversation(storage, sender)
         _save_conversation(storage, sender, {"step": "skill"})
@@ -642,6 +703,14 @@ def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dic
     if recommend:
         _save_conversation(storage, sender, {"step": "skill"})
         return _assistant_reply(_recommendation_text(), started)
+    if _is_skip(low) and state.get("step") not in {"salary", "region"}:
+        _save_conversation(storage, sender, {"step": "skill"})
+        return _assistant_reply(
+            "### No problem, filters are optional\n\n"
+            "Tell me a skill or field first, for example `python`, `design`, or `accounting`. "
+            "Then you can skip salary and region and I will search anywhere at any salary. "
+            "Reply `recommend` if you want category ideas.",
+            started)
     if direct:
         query = direct_query
         _clear_conversation(storage, sender)
@@ -771,7 +840,7 @@ def _format(ranked: list[dict], query: dict, sources: list[str], demo: bool = Fa
     kind = "sample matches" if demo else "live matches"
     lines = [f"### Top {len(ranked)} {kind} for {skills}", ""]
     if demo:
-        lines.append("Sample data shown and labelled, these are not real listings and may not match your skills.")
+        lines.append("SAMPLE ONLY. Live Jobicy and Himalayas sources were unreachable after retries, so these labelled sample cards are not real listings. Send the same search again to retry live.")
         lines.append("")
     for note in query.get("notes", []):
         lines.append(note)
@@ -813,6 +882,56 @@ from uagents_core.contrib.protocols.chat import (
 
 agent = Agent(name="HiredAgent")
 chat_proto = Protocol(spec=chat_protocol_spec)
+
+
+class _DictStorage:
+    """Sync view over hosted Agent Storage.
+
+    Hosted ctx.storage get and set are async in current Agentverse.
+    Calling them from the worker thread without awaiting silently
+    loses conversation state, so the handler preloads keys, passes
+    this dict view to the sync core, then flushes writes with await.
+    """
+
+    def __init__(self, data: dict):
+        self.data = dict(data)
+        self.dirty: dict = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value):
+        self.data[key] = value
+        self.dirty[key] = value
+
+
+async def _storage_get(storage, key):
+    value = storage.get(key)
+    if asyncio.iscoroutine(value):
+        value = await value
+    return value
+
+
+async def _storage_set(storage, key, value):
+    result = storage.set(key, value)
+    if asyncio.iscoroutine(result):
+        await result
+
+
+async def _preload_storage(storage, sender: str) -> _DictStorage:
+    keys = [
+        _conversation_key(sender), _CONVERSATION_GLOBAL_KEY,
+        _storage_sender_key(sender), _STORAGE_GLOBAL_KEY,
+    ]
+    data = {}
+    for key in keys:
+        try:
+            value = await _storage_get(storage, key)
+        except Exception:
+            value = None
+        if value is not None:
+            data[key] = value
+    return _DictStorage(data)
 
 
 def _track_shipmas_user(sender: str) -> None:
@@ -876,10 +995,16 @@ async def on_chat_message(ctx: Context, sender: str, msg: ChatMessage):
     _track_shipmas_user(sender)
     started = time.perf_counter()
     try:
+        storage_view = await _preload_storage(ctx.storage, sender)
         result = await asyncio.wait_for(
-            asyncio.to_thread(run_hired_task, user_text, sender, ctx.storage),
-            timeout=15,
+            asyncio.to_thread(run_hired_task, user_text, sender, storage_view),
+            timeout=25,
         )
+        for key, value in storage_view.dirty.items():
+            try:
+                await _storage_set(ctx.storage, key, value)
+            except Exception:
+                pass
         body = str(result.get("text", "")).strip()
         latency_ms = int(result.get("latency_ms", 0))
     except asyncio.TimeoutError:
