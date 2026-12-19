@@ -146,10 +146,20 @@ CURRENCY_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "
 CURRENCY_CODES = ["usd", "eur", "gbp", "cad", "aud", "jpy", "inr", "sgd", "chf", "nzd", "zar", "brl", "mxn"]
 
 
+def strip_leading_mention(text: str) -> str:
+    """Drop an ASI:One style agent mention at the start of a message."""
+    cleaned = (text or "").strip()
+    while True:
+        stripped = re.sub(r"^@[A-Za-z0-9][A-Za-z0-9_.-]*(?:\s*[:,])?\s+", "", cleaned, count=1)
+        if stripped == cleaned:
+            return re.sub(r"^@[A-Za-z0-9][A-Za-z0-9_.-]*$", "", cleaned).strip()
+        cleaned = stripped.strip()
+
+
 def parse_query(text: str) -> dict:
     import difflib
 
-    raw = (text or "").strip()
+    raw = strip_leading_mention(text or "")
     low = raw.lower()
     notes: list[str] = []
     skills: list[str] = []
@@ -441,9 +451,136 @@ def pitch_for(job: dict, skills: list[str]) -> str:
     )
 
 
+_conversations: dict[str, dict] = {}
+_CONVERSATION_GLOBAL_KEY = "hired:conversation:global"
+
+
+def _conversation_key(sender: str) -> str:
+    digest = hashlib.sha256(str(sender).encode("utf-8")).hexdigest()[:24]
+    return f"hired:conversation:{digest}"
+
+
+def _save_conversation(storage, sender: str, state: dict) -> None:
+    state = {**state, "at": time.time()}
+    _conversations[sender] = state
+    if storage is None:
+        return
+    payload = json.dumps(state)
+    for key in (_conversation_key(sender), _CONVERSATION_GLOBAL_KEY):
+        try:
+            storage.set(key, payload)
+        except Exception:
+            pass
+
+
+def _load_conversation(storage, sender: str) -> dict:
+    state = _conversations.get(sender) or {}
+    if state and time.time() - float(state.get("at", 0)) < CACHE_TTL_SECONDS:
+        return dict(state)
+    if storage is not None:
+        for key in (_conversation_key(sender), _CONVERSATION_GLOBAL_KEY):
+            try:
+                raw = storage.get(key)
+                data = json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                continue
+            if isinstance(data, dict) and data.get("step") and time.time() - float(data.get("at", 0)) < CACHE_TTL_SECONDS:
+                _conversations[sender] = data
+                return dict(data)
+    return {}
+
+
+def _clear_conversation(storage, sender: str) -> None:
+    _conversations.pop(sender, None)
+    if storage is None:
+        return
+    for key in (_conversation_key(sender), _CONVERSATION_GLOBAL_KEY):
+        try:
+            storage.set(key, json.dumps({"step": "", "at": 0}))
+        except Exception:
+            pass
+
+
+def _assistant_reply(body: str, started: float) -> dict:
+    return {"text": body, "model": "hired-agent-v1-assistant",
+            "latency_ms": int((time.perf_counter() - started) * 1000)}
+
+
+def _greeting_text() -> str:
+    return (
+        "### Hello, I am HiredAgent\n\n"
+        "Are you looking for a remote job today? Tell me your skills or the kind of work you want, "
+        "and I will search live listings and rank the best matches for you.\n\n"
+        "Not sure where to start? Reply `recommend` and I will suggest categories. "
+        "Salary floor and region are optional filters, leave them out for anywhere at any salary.\n\n"
+        "You can also send one complete line, for example `Find remote python jobs over $80k` or "
+        "`Find remote design jobs over EUR 60k, Europe friendly`. Send `demo` for a labelled sample run."
+    )
+
+
+def _recommendation_text() -> str:
+    return (
+        "### Let us find your direction\n\n"
+        "Popular remote categories I can search for you:\n"
+        "- Software and data: `python`, `react`, `data`, `devops`\n"
+        "- Design and product: `design`, `figma`, `product`\n"
+        "- Marketing and writing: `marketing`, `copywriting`, `writing`\n"
+        "- Operations and support: `operations`, `support`, `recruiting`\n"
+        "- Finance and business: `accounting`, `finance`, `sales`\n"
+        "- People focused work: `healthcare`, `nursing`, `teaching`\n\n"
+        "Reply with a category, a skill, or a short line about your experience. "
+        "For example: `I have customer support experience` or `Find remote accounting roles`."
+    )
+
+
+def _is_skip(low: str) -> bool:
+    return bool(re.search(r"\b(skip|any|anywhere|any salary|no preference|no floor|none|open|worldwide|global)\b", low)) or low in {"no", "nope", "does not matter", "doesn't matter"}
+
+
+def _parse_salary_answer(text: str) -> dict:
+    query = parse_query(text)
+    if query["min_salary"]:
+        return query
+    return parse_query("over " + text)
+
+
+def _state_query(state: dict) -> dict:
+    return {
+        "skills": list(state.get("skills", [])),
+        "min_salary": int(state.get("min_salary", 0) or 0),
+        "currency": state.get("currency", ""),
+        "geo": state.get("geo", ""),
+        "raw": state.get("raw", ""),
+        "notes": list(state.get("notes", [])),
+    }
+
+
+def _ask_salary(state: dict, started: float) -> dict:
+    skills = ", ".join(state.get("skills", [])) or "that work"
+    return _assistant_reply(
+        f"### Great, I will look for {skills}\n\n"
+        "Do you have a minimum yearly salary in mind? This filter is optional. "
+        "Reply with a salary floor like `$80k` or `EUR 60k`, or reply `skip` for any salary.",
+        started,
+    )
+
+
+def _ask_region(state: dict, started: float) -> dict:
+    salary = state.get("min_salary", 0)
+    salary_text = f"{state.get('currency', 'USD')} {salary:,}" if salary else "any salary"
+    return _assistant_reply(
+        f"### Salary noted: {salary_text}\n\n"
+        "Any region preference? This filter is optional too. Reply with a region like `Europe`, "
+        "`Latin America`, `Asia`, or `USA`, or reply `skip` for anywhere. "
+        "Then I will search live listings and show your top 5 matches.",
+        started,
+    )
+
+
 def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dict:
     started = time.perf_counter()
-    low = (text or "").lower().strip()
+    text = strip_leading_mention(text or "")
+    low = text.lower().strip()
     pitch_match = re.search(r"pitch(?:\s+for)?\s*#?(\d+)", low)
     if pitch_match:
         jobs = _last_results.get(sender) or []
@@ -478,28 +615,114 @@ def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dic
         ranked = rank_jobs(SAMPLE_JOBS, query)
         for job in ranked:
             job["_skills"] = query["skills"]
+        _clear_conversation(storage, sender)
         _last_results[sender] = ranked
         _last_global.update(at=time.time(), jobs=ranked)
         _save_shortlist(storage, sender, ranked)
         return {"text": _format(ranked, query, ["sample data"], demo=True),
                 "model": "hired-agent-v1-demo", "latency_ms": int((time.perf_counter() - started) * 1000)}
 
-    query = parse_query(text)
-    if not query["skills"] and "job" not in low and "work" not in low and "hire" not in low:
-        body = (
-            "### HiredAgent: I get you hired\n\n"
-            "Tell me your skills. Two optional filters make matches more relevant: "
-            "a salary floor with its currency, and a region. Leave either out and it stays open, "
-            "no salary floor means any salary, no region means anywhere.\n\n"
-            "Examples: `Find remote python jobs over $80k`, "
-            "`Find remote design jobs over EUR 60k, Europe friendly`, "
-            "`Remote accounting roles, Latin America friendly`.\n\n"
-            "Each result shows the role, company, region, salary range, source, apply link, "
-            "and why it ranked there. I search live Jobicy and Himalayas listings, rank them, "
-            "and draft your pitch when you reply `pitch for #1`. "
-            "Send `demo` for a labelled sample run."
-        )
-        return {"text": body, "model": "hired-agent-v1", "latency_ms": int((time.perf_counter() - started) * 1000)}
+    state = _load_conversation(storage, sender)
+    query = None
+    direct_query = parse_query(text)
+    greeting = low in {"", "hello", "hi", "hey", "start", "help", "hello there", "hi there"} or bool(
+        re.fullmatch(r"(hello|hi|hey)( there)?[.! ]*", low))
+    recommend = bool(re.search(
+        r"\b(recommend|recommendation|suggest|unsure|not sure|help me choose|i do not know|i don't know|dont know|don't know)\b", low))
+    direct = bool(direct_query["skills"] and (
+        re.search(r"\b(find|search|remote|jobs?|roles?|work|hiring)\b", low)
+        or (direct_query["min_salary"] and direct_query["geo"])))
+    if low in {"cancel", "restart", "start over", "reset"}:
+        _clear_conversation(storage, sender)
+        _save_conversation(storage, sender, {"step": "skill"})
+        return _assistant_reply(_greeting_text(), started)
+    if greeting and not direct_query["skills"]:
+        _save_conversation(storage, sender, {"step": "skill"})
+        return _assistant_reply(_greeting_text(), started)
+    if recommend:
+        _save_conversation(storage, sender, {"step": "skill"})
+        return _assistant_reply(_recommendation_text(), started)
+    if direct:
+        query = direct_query
+        _clear_conversation(storage, sender)
+    elif state.get("step") == "skill":
+        skills = list(direct_query["skills"])
+        if not skills and low not in {"yes", "yeah", "yep", "ok", "okay", "sure"}:
+            cleaned = re.sub(
+                r"^(i am|i'm|i have|my skills are|my skill is|experience in|experienced in)\s+", "", low)
+            cleaned = re.sub(r"\b(experience|experienced|skills?|background)\b", "", cleaned)
+            cleaned = re.sub(r"[^a-z0-9+#. -]", " ", cleaned)
+            cleaned = " ".join(cleaned.split())
+            if cleaned and len(cleaned.split()) <= 5:
+                skills = [cleaned]
+        if not skills:
+            return _assistant_reply(
+                "### What kind of remote work fits you?\n\n"
+                "Tell me a skill or field, for example `python`, `design`, `accounting`, or `customer support`. "
+                "If you are unsure, reply `recommend` and I will suggest categories.",
+                started)
+        state = {"step": "salary", "skills": skills,
+                 "min_salary": direct_query["min_salary"], "currency": direct_query["currency"],
+                 "geo": direct_query["geo"], "raw": text, "notes": direct_query["notes"]}
+        if state["min_salary"] and state["geo"]:
+            query = _state_query(state)
+            _clear_conversation(storage, sender)
+        elif state["min_salary"]:
+            state["step"] = "region"
+            _save_conversation(storage, sender, state)
+            return _ask_region(state, started)
+        else:
+            _save_conversation(storage, sender, state)
+            return _ask_salary(state, started)
+    elif state.get("step") == "salary":
+        parsed = _parse_salary_answer(text)
+        geo_query = parse_query(text)
+        if geo_query["geo"] and geo_query["geo"] != "Worldwide":
+            state["geo"] = geo_query["geo"]
+        if _is_skip(low):
+            state["min_salary"] = 0
+            state["currency"] = ""
+        elif parsed["min_salary"]:
+            state["min_salary"] = parsed["min_salary"]
+            state["currency"] = parsed["currency"]
+            state["notes"] = list(state.get("notes", [])) + parsed["notes"]
+        else:
+            return _assistant_reply(
+                "### Salary floor, optional\n\n"
+                "Reply with a yearly floor like `$80k` or `EUR 60k`, or reply `skip` for any salary.",
+                started)
+        if state.get("geo"):
+            query = _state_query(state)
+            _clear_conversation(storage, sender)
+        else:
+            state["step"] = "region"
+            _save_conversation(storage, sender, state)
+            return _ask_region(state, started)
+    elif state.get("step") == "region":
+        if _is_skip(low):
+            state["geo"] = ""
+        else:
+            parsed = parse_query(text)
+            if parsed["geo"] and parsed["geo"] != "Worldwide":
+                state["geo"] = parsed["geo"]
+            else:
+                cleaned = " ".join(re.sub(r"[^a-zA-Z -]", " ", text).split())
+                state["geo"] = cleaned.title() if cleaned and len(cleaned.split()) <= 4 else ""
+        query = _state_query(state)
+        _clear_conversation(storage, sender)
+    elif direct_query["skills"]:
+        state = {"step": "salary", "skills": direct_query["skills"],
+                 "min_salary": direct_query["min_salary"], "currency": direct_query["currency"],
+                 "geo": direct_query["geo"], "raw": text, "notes": direct_query["notes"]}
+        if state["min_salary"]:
+            state["step"] = "region"
+            _save_conversation(storage, sender, state)
+            return _ask_region(state, started)
+        _save_conversation(storage, sender, state)
+        return _ask_salary(state, started)
+    else:
+        _save_conversation(storage, sender, {"step": "skill"})
+        return _assistant_reply(_greeting_text(), started)
 
     jobs, sources = fetch_jobs(query)
     demo = False
