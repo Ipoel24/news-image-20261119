@@ -488,11 +488,15 @@ def run_hired_task(text: str, sender: str = "local-tester", storage=None) -> dic
     if not query["skills"] and "job" not in low and "work" not in low and "hire" not in low:
         body = (
             "### HiredAgent: I get you hired\n\n"
-            "Tell me your skills, salary floor with its currency, and region. Examples: "
+            "Tell me your skills. Two optional filters make matches more relevant: "
+            "a salary floor with its currency, and a region. Leave either out and it stays open, "
+            "no salary floor means any salary, no region means anywhere.\n\n"
+            "Examples: `Find remote python jobs over $80k`, "
             "`Find remote design jobs over EUR 60k, Europe friendly`, "
-            "`Remote accounting roles, Latin America friendly`, "
-            "`Find remote python jobs over $80k, Asia friendly`. "
-            "I search live Jobicy and Himalayas listings, rank them, and draft your pitch. "
+            "`Remote accounting roles, Latin America friendly`.\n\n"
+            "Each result shows the role, company, region, salary range, source, apply link, "
+            "and why it ranked there. I search live Jobicy and Himalayas listings, rank them, "
+            "and draft your pitch when you reply `pitch for #1`. "
             "Send `demo` for a labelled sample run."
         )
         return {"text": body, "model": "hired-agent-v1", "latency_ms": int((time.perf_counter() - started) * 1000)}
